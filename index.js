@@ -1,31 +1,24 @@
 const express = require('express');
-const cors = require('cors');
 require('dotenv').config();
 const db = require('./config/db');
+const authRoutes = require('./routes/authRoutes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-app.use(cors());
 app.use(express.json());
 
 app.get('/', async (req, res) => {
   try {
-    const result = await db.query('SELECT NOW()');
-    res.json({
-      status: 'success',
-      message: 'GameVault REST API berjalan dan terhubung ke PostgreSQL',
-      server_time: result.rows[0].now
-    });
-  } catch (error) {
-    res.status(500).json({
-      status: 'error',
-      message: 'Gagal terhubung ke database PostgreSQL',
-      error: error.message
-    });
+    await db.query('SELECT 1');
+    res.json({ message: 'GameVault API aktif dan terhubung ke MySQL XAMPP.' });
+  } catch (err) {
+    res.status(500).json({ message: 'Gagal terhubung ke MySQL.', error: err.message });
   }
 });
 
+app.use('/api', authRoutes);
+
 app.listen(PORT, () => {
-  console.log(`Server GameVault API berjalan di http://localhost:${PORT}`);
+  console.log(`Server GameVault berjalan di http://localhost:${PORT}`);
 });

@@ -1,16 +1,16 @@
 # GameVault REST API
 
-Backend REST API berbasis **Node.js**, **Express.js**, dan **PostgreSQL** untuk aplikasi mobile Android **GameVault: Aplikasi Jurnal dan Manajemen Koleksi Game**.
+Backend REST API berbasis **Node.js**, **Express.js**, dan **MySQL (XAMPP)** untuk aplikasi mobile Android **GameVault: Aplikasi Jurnal dan Manajemen Koleksi Game**.
 
 ## Informasi Repositori
 - **API Repository:** `0281_API_GameVault`
 - **Mobile Repository:** `0281_GameVault`
-- **Database:** PostgreSQL (`gamevault`) — 4 entitas relasional (`users`, `genres`, `games`, `journals`)
+- **Database:** MySQL XAMPP (`gamevault`) — 4 entitas relasional (`users`, `genres`, `games`, `journals`) + 1 tabel teknis sesi (`user_sessions`)
 
 ---
 
 ## Status Fitur (Feature Checklist)
-- [ ] Autentikasi & Otorisasi JWT (`Register`, `Login`, `Refresh Token`, `Logout`, *Role-Based Access*)
+- [x] Autentikasi & Otorisasi Opaque Token (`Register`, `Login`, `Refresh Token Rotation`, `Logout`, *Role-Based Access*)
 - [ ] CRUDS 1 — Manajemen Pengguna & Profil (`users`)
 - [ ] CRUDS 2 — Manajemen Data Master Genre (`genres`)
 - [ ] CRUDS 3 — Manajemen Katalog Judul Game (`games`)
@@ -24,5 +24,8 @@ Berikut adalah linimasa pengembangan backend **GameVault REST API** berdasarkan 
 
 ### 📅 Pertemuan 10 (Minggu 1 — 26 November 2026)
 - **Inisialisasi & Setup Environment** (`13d21ac`): Inisialisasi proyek Node.js dan Express.js, instalasi dependensi (`express`, `pg`, `dotenv`, `cors`), serta konfigurasi `.gitignore` dan `.env.example`.
-- **Skema Basis Data PostgreSQL** (`932512c`): Pembuatan skema DDL 4 tabel relasional (`users`, `genres`, `games`, `journals`) pada database `gamevault` beserta data awal (*seeder*) master `genres`.
-- **Koneksi Server & Database** (`c3a7924`): Implementasi koneksi *pool* PostgreSQL (`config/db.js`) dan *endpoint* pengecekan status server (`index.js`).
+- **Skema Basis Data Awal** (`932512c`): Pembuatan skema DDL 4 tabel relasional (`users`, `genres`, `games`, `journals`) pada database `gamevault` beserta data awal (*seeder*) master `genres`.
+- **Koneksi Server & Database** (`c3a7924`): Implementasi koneksi *pool* database (`config/db.js`) dan *endpoint* pengecekan status server (`index.js`).
+
+### 📅 Pertemuan 11 (Minggu 2 — 3 Desember 2026)
+- **Migrasi MySQL XAMPP & Auth Opaque Token**: Migrasi basis data dari PostgreSQL ke MySQL (XAMPP) dengan skema `gamevault` (`users`, `genres`, `games`, `journals`, `user_sessions`), serta implementasi autentikasi REST API dengan Opaque Access Token, Opaque Refresh Token, Refresh Token Rotation, dan Logout (`/api/auth/register`, `/login`, `/refresh`, `/logout`, `/api/users/me`).
