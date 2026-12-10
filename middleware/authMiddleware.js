@@ -1,68 +1,63 @@
-const crypto = require('crypto');
-const db = require('../config/db');
+const jwt = require('jsonwebtoken');
+const pool = require('../config/db');
+const { sendError } = require('../utils/responseHelper');
 
-function hashToken(rawToken) {
-  return crypto.createHash('sha256').update(rawToken).digest('hex');
-}
+const JWT_ISSUER = process.env.JWT_ISSUER || 'gamevault-api';
+const JWT_AUDIENCE = process.env.JWT_AUDIENCE || 'gamevault-android';
 
-async function verifyToken(req, res, next) {
+const verifyToken = async (req, res, next) => {
   try {
-    const authHeader = req.headers.authorization || '';
-    if (!authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({ message: 'Access token tidak ditemukan.' });
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return sendError(res, 401, 'Token autentikasi tidak ditemukan.');
     }
 
-    const rawToken = authHeader.slice(7).trim();
-    if (!rawToken) {
-      return res.status(401).json({ message: 'Access token kosong.' });
+    const token = authHeader.split(' ')[1];
+    if (!token) {
+      return sendError(res, 401, 'Format header Authorization tidak valid.');
     }
 
-    const tokenHash = hashToken(rawToken);
-    const [rows] = await db.query(
-      `SELECT s.id AS session_id, s.session_family_id, s.access_expires_at, s.used_at, s.revoked_at,
-              u.id AS user_id, u.full_name, u.username, u.email, u.role
-       FROM user_sessions s
-       JOIN users u ON s.user_id = u.id
-       WHERE s.access_token_hash = ?`,
-      [tokenHash]
+    let decoded;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET, {
+        algorithms: ['HS256'],
+        issuer: JWT_ISSUER,
+        audience: JWT_AUDIENCE
+      });
+    } catch (jwtErr) {
+      return sendError(res, 401, 'Access token tidak valid atau sudah kedaluwarsa.');
+    }
+
+    const userId = Number(decoded.sub);
+    if (!Number.isInteger(userId) || userId <= 0) {
+      return sendError(res, 401, 'Identitas pengguna pada token tidak valid.');
+    }
+
+    // REQ-6: Cek akun aktif & baca role terkini dari tabel users
+    const [rows] = await pool.query(
+      'SELECT id, full_name, username, email, role, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
+      [userId]
     );
 
     if (rows.length === 0) {
-      return res.status(401).json({ message: 'Access token tidak valid.' });
+      return sendError(res, 401, 'Akun pengguna tidak ditemukan atau telah dihapus.');
     }
 
-    const session = rows[0];
-    if (session.revoked_at !== null || session.used_at !== null) {
-      return res.status(401).json({ message: 'Sesi sudah tidak aktif. Silakan login kembali.' });
-    }
-
-    if (new Date(session.access_expires_at) < new Date()) {
-      return res.status(401).json({ message: 'Access token kedaluwarsa.' });
-    }
-
-    req.user = {
-      id: session.user_id,
-      full_name: session.full_name,
-      username: session.username,
-      email: session.email,
-      role: session.role,
-      session_id: session.session_id,
-      session_family_id: session.session_family_id,
-    };
-    next();
-  } catch (err) {
-    console.error('verifyToken error:', err);
-    return res.status(500).json({ message: 'Terjadi kesalahan pada server.' });
+    req.user = rows[0];
+    return next();
+  } catch (error) {
+    console.error('Error middleware verifyToken:', error.message);
+    return sendError(res, 500, 'Terjadi kesalahan pada server saat memverifikasi sesi.');
   }
-}
+};
 
-function requireRole(...allowedRoles) {
+const requireRole = (...allowedRoles) => {
   return (req, res, next) => {
     if (!req.user || !allowedRoles.includes(req.user.role)) {
-      return res.status(403).json({ message: 'Anda tidak memiliki hak akses untuk fitur ini.' });
+      return sendError(res, 403, 'Akses ditolak. Peran Anda tidak memiliki izin untuk operasi ini.');
     }
-    next();
+    return next();
   };
-}
+};
 
-module.exports = { verifyToken, requireRole, hashToken };
+module.exports = { verifyToken, requireRole };
