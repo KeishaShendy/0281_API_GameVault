@@ -29,3 +29,7 @@ Berikut adalah linimasa pengembangan backend **GameVault REST API** berdasarkan 
 
 ### 📅 Pertemuan 11 (Minggu 2 — 3 Desember 2026)
 - **Migrasi MySQL XAMPP & Auth Opaque Token**: Migrasi basis data dari PostgreSQL ke MySQL (XAMPP) dengan skema `gamevault` (`users`, `genres`, `games`, `journals`, `user_sessions`), serta implementasi autentikasi REST API dengan Opaque Access Token, Opaque Refresh Token, Refresh Token Rotation, dan Logout (`/api/auth/register`, `/login`, `/refresh`, `/logout`, `/api/users/me`).
+
+### 📅 Pertemuan 12 (Minggu 3 — 10 Desember 2026)
+- **Penyelarasan Skema Basis Data & Konfigurasi API** (`e2d84dc`): Penyesuaian `database.sql` menjadi 5 tabel dan 41 atribut sesuai SRS Final v1.3 (penghapusan kolom opaque access token pada `user_sessions`), pembaruan konfigurasi JWT pada `.env.example`, serta penambahan format respons JSON standar `{success, message, data}` pada `utils/responseHelper.js`.
+- **Migrasi Autentikasi JWT HS256 & Fondasi Profil** (`a10c85b`): Implementasi JWT Access Token (HS256) dengan pemeriksaan role terkini di tabel `users`, transaksi atomik Refresh Token Rotation beserta reuse detection, kontrak `POST /api/auth/logout` (`Bearer` + `refresh_token`), serta endpoint `GET` dan `PUT /api/users/me`.
