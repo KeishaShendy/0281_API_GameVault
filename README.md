@@ -10,10 +10,10 @@ Backend REST API berbasis **Node.js**, **Express.js**, dan **MySQL (XAMPP)** unt
 ---
 
 ## Status Fitur (Feature Checklist)
-- [x] Autentikasi & Otorisasi Opaque Token (`Register`, `Login`, `Refresh Token Rotation`, `Logout`, *Role-Based Access*)
-- [ ] CRUDS 1 — Manajemen Pengguna & Profil (`users`)
-- [ ] CRUDS 2 — Manajemen Data Master Genre (`genres`)
-- [ ] CRUDS 3 — Manajemen Katalog Judul Game (`games`)
+- [x] Autentikasi & Otorisasi JWT (`Register`, `Login`, `Refresh Token Rotation`, `Logout`, *Role-Based Access*)
+- [x] CRUDS 1 — Manajemen Pengguna & Profil (`users`)
+- [x] CRUDS 2 — Manajemen Data Master Genre (`genres`)
+- [x] CRUDS 3 — Manajemen Katalog Judul Game (`games`)
 - [ ] CRUDS 4 — Manajemen Jurnal & Review Bermain (`journals`)
 
 ---
@@ -33,3 +33,8 @@ Berikut adalah linimasa pengembangan backend **GameVault REST API** berdasarkan 
 ### 📅 Pertemuan 12 (Minggu 3 — 10 Desember 2026)
 - **Penyelarasan Skema Basis Data & Konfigurasi API** (`e2d84dc`): Penyesuaian `database.sql` menjadi 5 tabel dan 41 atribut sesuai SRS Final v1.3 (penghapusan kolom opaque access token pada `user_sessions`), pembaruan konfigurasi JWT pada `.env.example`, serta penambahan format respons JSON standar `{success, message, data}` pada `utils/responseHelper.js`.
 - **Migrasi Autentikasi JWT HS256 & Fondasi Profil** (`a10c85b`): Implementasi JWT Access Token (HS256) dengan pemeriksaan role terkini di tabel `users`, transaksi atomik Refresh Token Rotation beserta reuse detection, kontrak `POST /api/auth/logout` (`Bearer` + `refresh_token`), serta endpoint `GET` dan `PUT /api/users/me`.
+
+### 📅 Pertemuan 13 (Minggu 4 — 16 Desember 2026)
+- **CRUDS 1 Manajemen Pengguna Admin** (`309fc4c`): Penambahan endpoint `GET /api/users?search=`, `GET /api/users/:id`, `POST /api/users`, `PUT /api/users/:id`, dan `DELETE /api/users/:id` khusus Admin dengan proteksi penolakan `403` saat Admin menghapus atau menurunkan peran akunnya sendiri serta pencabutan sesi aktif saat kata sandi atau peran diubah.
+- **CRUDS 2 Manajemen Data Master Genre** (`010f346`): Implementasi endpoint `GET /api/genres?search=`, `GET /api/genres/:id`, `POST /api/genres`, `PUT /api/genres/:id`, dan `DELETE /api/genres/:id` dengan validasi keunikan nama (`409`) serta proteksi relasi Foreign Key (`409 Conflict`) apabila genre masih digunakan pada katalog game.
+- **CRUDS 3 Manajemen Katalog Judul Game** (`6791ffd`): Implementasi endpoint `GET /api/games?search=&genre_id=` (`JOIN genres`), `GET /api/games/:id`, `POST /api/games`, `PUT /api/games/:id`, dan `DELETE /api/games/:id` dengan validasi dinamis tahun rilis (`1970` s.d. tahun berjalan + 1), pencegahan duplikasi `(title, platform)`, serta proteksi relasi Foreign Key (`409 Conflict`) terhadap tabel `journals`.
