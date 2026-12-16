@@ -4,6 +4,8 @@ const cors = require('cors');
 const pool = require('./config/db');
 const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
+const genreRoutes = require('./routes/genreRoutes');
+const gameRoutes = require('./routes/gameRoutes');
 const { sendSuccess, sendError } = require('./utils/responseHelper');
 
 const app = express();
@@ -12,7 +14,6 @@ const PORT = process.env.PORT || 3000;
 app.use(cors());
 app.use(express.json());
 
-// Cek status server & koneksi database
 app.get('/api/health', async (req, res) => {
   try {
     await pool.query('SELECT 1');
@@ -26,8 +27,9 @@ app.get('/api/health', async (req, res) => {
 
 app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
+app.use('/api/genres', genreRoutes);
+app.use('/api/games', gameRoutes);
 
-// Penanganan endpoint tidak ditemukan
 app.use((req, res) => {
   return sendError(res, 404, 'Endpoint tidak ditemukan.');
 });
