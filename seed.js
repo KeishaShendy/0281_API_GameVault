@@ -1,25 +1,27 @@
+require('dotenv').config();
 const bcrypt = require('bcrypt');
-const db = require('./config/db');
+const pool = require('./config/db');
 
-async function seedAdmin() {
+async function seed() {
   try {
-    const [existing] = await db.query('SELECT id FROM users WHERE email = ?', ['admin@gamevault.com']);
-    if (existing.length > 0) {
-      console.log('Akun admin sudah ada.');
-      process.exit(0);
-    }
+    const adminHash = await bcrypt.hash('admin123', 10);
+    const gamerHash = await bcrypt.hash('password123', 10);
 
-    const passwordHash = await bcrypt.hash('admin123', 10);
-    await db.query(
-      'INSERT INTO users (full_name, username, email, password_hash, role) VALUES (?, ?, ?, ?, ?)',
-      ['Administrator GameVault', 'admin', 'admin@gamevault.com', passwordHash, 'ADMIN']
+    await pool.query(
+      `INSERT IGNORE INTO users (full_name, username, email, password_hash, role)
+       VALUES (?, ?, ?, ?, ?), (?, ?, ?, ?, ?)`,
+      [
+        'Administrator GameVault', 'admin', 'admin@gamevault.com', adminHash, 'ADMIN',
+        'Keisha Shendy', 'shendy', 'shendy@gamevault.com', gamerHash, 'GAMER'
+      ]
     );
-    console.log('Seed admin berhasil: admin@gamevault.com / admin123');
+
+    console.log('Seeding selesai: admin@gamevault.com (admin123) & shendy@gamevault.com (password123)');
     process.exit(0);
   } catch (err) {
-    console.error('Gagal seed admin:', err.message);
+    console.error('Gagal seeding:', err.message);
     process.exit(1);
   }
 }
 
-seedAdmin();
+seed();
