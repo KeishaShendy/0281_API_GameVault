@@ -6,6 +6,7 @@ const authRoutes = require('./routes/authRoutes');
 const userRoutes = require('./routes/userRoutes');
 const genreRoutes = require('./routes/genreRoutes');
 const gameRoutes = require('./routes/gameRoutes');
+const journalRoutes = require('./routes/journalRoutes'); // <--- TAMBAHAN 1
 const { sendSuccess, sendError } = require('./utils/responseHelper');
 
 const app = express();
@@ -29,6 +30,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/genres', genreRoutes);
 app.use('/api/games', gameRoutes);
+app.use('/api/journals', journalRoutes); // <--- TAMBAHAN 2 (sebelum 404)
 
 app.use((req, res) => {
   return sendError(res, 404, 'Endpoint tidak ditemukan.');
