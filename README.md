@@ -14,7 +14,7 @@ Backend REST API berbasis **Node.js**, **Express.js**, dan **MySQL (XAMPP)** unt
 - [x] CRUDS 1 — Manajemen Pengguna & Profil (`users`)
 - [x] CRUDS 2 — Manajemen Data Master Genre (`genres`)
 - [x] CRUDS 3 — Manajemen Katalog Judul Game (`games`)
-- [ ] CRUDS 4 — Manajemen Jurnal & Review Bermain (`journals`)
+- [x] CRUDS 4 — Manajemen Jurnal & Review Bermain (`journals`)
 
 ---
 
@@ -38,3 +38,7 @@ Berikut adalah linimasa pengembangan backend **GameVault REST API** berdasarkan 
 - **CRUDS 1 Manajemen Pengguna Admin** (`309fc4c`): Penambahan endpoint `GET /api/users?search=`, `GET /api/users/:id`, `POST /api/users`, `PUT /api/users/:id`, dan `DELETE /api/users/:id` khusus Admin dengan proteksi penolakan `403` saat Admin menghapus atau menurunkan peran akunnya sendiri serta pencabutan sesi aktif saat kata sandi atau peran diubah.
 - **CRUDS 2 Manajemen Data Master Genre** (`010f346`): Implementasi endpoint `GET /api/genres?search=`, `GET /api/genres/:id`, `POST /api/genres`, `PUT /api/genres/:id`, dan `DELETE /api/genres/:id` dengan validasi keunikan nama (`409`) serta proteksi relasi Foreign Key (`409 Conflict`) apabila genre masih digunakan pada katalog game.
 - **CRUDS 3 Manajemen Katalog Judul Game** (`6791ffd`): Implementasi endpoint `GET /api/games?search=&genre_id=` (`JOIN genres`), `GET /api/games/:id`, `POST /api/games`, `PUT /api/games/:id`, dan `DELETE /api/games/:id` dengan validasi dinamis tahun rilis (`1970` s.d. tahun berjalan + 1), pencegahan duplikasi `(title, platform)`, serta proteksi relasi Foreign Key (`409 Conflict`) terhadap tabel `journals`.
+- **Pembaruan Dokumentasi Pertemuan 13** (`695f191`): Pembaruan status fitur dan progres mingguan pada `README.md`.
+
+### 📅 Pertemuan 14 (Minggu 5 — 24 Desember 2026)
+- **CRUDS 4 Manajemen Jurnal & Review Bermain** (`dc03e40`): Implementasi `controllers/journalController.js`, `routes/journalRoutes.js`, dan pendaftaran rute `/api/journals` pada `index.js` untuk endpoint `GET /api/journals?search=&play_status=&rating=&game_id=&user_id=` (`JOIN games` & `users`), `GET /api/journals/:id`, `POST /api/journals`, `PUT /api/journals/:id`, dan `DELETE /api/journals/:id`. Dilengkapi pengisian `user_id` otomatis dari JWT, validasi input (`entry_title` ≤ 120 karakter, `review_content` wajib, `rating` 1–5, `play_status` enum `PLAYING`/`COMPLETED`/`ON_HOLD`/`DROPPED`, `play_hours` ≥ 0, format `played_date` `YYYY-MM-DD`), isolasi kepemilikan data untuk `GAMER`, proteksi `403 Forbidden` saat `ADMIN` mencoba mengedit jurnal pengguna lain, serta hak moderasi hapus (`DELETE`) oleh `ADMIN` yang telah diuji di Postman.
