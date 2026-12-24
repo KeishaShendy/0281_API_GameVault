@@ -63,8 +63,8 @@ const validateJournalPayload = (body) => {
     String(playHoursRaw).trim() !== ''
       ? Number(playHoursRaw)
       : NaN;
-  if (!Number.isFinite(playHours) || playHours < 0) {
-    errors.push('Durasi bermain (play_hours) harus berupa angka 0 atau lebih.');
+  if (!Number.isFinite(playHours) || playHours < 0 || playHours > 99999.9) {
+    errors.push('Durasi bermain (play_hours) harus berupa angka antara 0 sampai 99999.9.');
   }
 
   if (!isValidDateString(playedDate)) {
@@ -88,7 +88,7 @@ const BASE_SELECT_SQL = `
   INNER JOIN users u ON j.user_id = u.id
 `;
 
-// GET /api/journals?search=&play_status=&rating=&game_id=&user_id=
+// GET /api/journals?search=&status=&rating=&game_id=&user_id= (alias: play_status)
 const getAllJournals = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
@@ -97,7 +97,8 @@ const getAllJournals = async (req, res) => {
     }
 
     const search = (req.query.search || '').trim();
-    const playStatusParam = req.query.play_status !== undefined ? String(req.query.play_status).trim().toUpperCase() : '';
+    const rawStatus = req.query.status !== undefined ? req.query.status : req.query.play_status;
+    const playStatusParam = rawStatus !== undefined ? String(rawStatus).trim().toUpperCase() : '';
     const ratingParam = req.query.rating !== undefined ? String(req.query.rating).trim() : '';
     const gameIdParam = req.query.game_id !== undefined ? String(req.query.game_id).trim() : '';
     const userIdParam = req.query.user_id !== undefined ? String(req.query.user_id).trim() : '';
@@ -123,7 +124,7 @@ const getAllJournals = async (req, res) => {
         return sendError(
           res,
           400,
-          `Parameter play_status harus salah satu dari: ${VALID_PLAY_STATUS.join(', ')}.`
+          `Parameter status harus salah satu dari: ${VALID_PLAY_STATUS.join(', ')}.`
         );
       }
       sql += ' AND j.play_status = ?';
@@ -199,7 +200,7 @@ const getJournalById = async (req, res) => {
   }
 };
 
-// POST /api/journals
+// POST /api/journals (Khusus GAMER — diproteksi requireRole('GAMER') di routes/journalRoutes.js)
 const createJournal = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
@@ -247,7 +248,7 @@ const createJournal = async (req, res) => {
   }
 };
 
-// PUT /api/journals/:id
+// PUT /api/journals/:id (Khusus GAMER pemilik jurnal — diproteksi requireRole('GAMER') di route + cek ownership)
 const updateJournal = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
@@ -320,7 +321,7 @@ const updateJournal = async (req, res) => {
   }
 };
 
-// DELETE /api/journals/:id
+// DELETE /api/journals/:id (GAMER pemilik jurnal atau ADMIN untuk moderasi)
 const deleteJournal = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
