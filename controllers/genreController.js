@@ -1,21 +1,84 @@
 const pool = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/responseHelper');
 
+const GENRE_NAME_REGEX = /^[\p{L}](?:[\p{L} &\/-]*[\p{L}])?$/u;
+const FORBIDDEN_PROSE_REGEX = /[<>{}\\`^~]/;
+
+const asString = (value) => (typeof value === 'string' ? value : '');
+const normalizeSpaces = (raw) => asString(raw).trim().replace(/\s+/g, ' ');
+const countLetters = (value) => (value.match(/\p{L}/gu) || []).length;
+const escapeLike = (value) => value.replace(/[\\%_]/g, '\\$&');
+const hasControlChars = (value, allowMultiline = false) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (allowMultiline && (code === 9 || code === 10 || code === 13)) continue;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+};
+
 const parsePositiveInt = (value) => {
-  const num = Number(value);
-  return Number.isInteger(num) && num > 0 ? num : null;
+  if (value === undefined || value === null || typeof value === 'boolean') return null;
+  const str = String(value).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+};
+
+const validateGenrePayload = (body) => {
+  const safe = body && typeof body === 'object' ? body : {};
+  const name = normalizeSpaces(safe.name);
+  const descRaw = safe.description !== undefined && safe.description !== null
+    ? asString(safe.description).trim()
+    : '';
+  const errors = [];
+
+  if (!name) {
+    errors.push('Nama genre wajib diisi.');
+  } else if (name.length < 2 || name.length > 50) {
+    errors.push('Nama genre harus terdiri dari 2 sampai 50 karakter.');
+  } else if (
+    hasControlChars(name) ||
+    /\d/.test(name) ||
+    name.includes('--') ||
+    name.includes('//') ||
+    name.includes('&&') ||
+    countLetters(name) < 2 ||
+    !GENRE_NAME_REGEX.test(name)
+  ) {
+    errors.push('Nama genre hanya boleh berisi huruf, spasi, tanda hubung (-), (&), atau (/), tanpa angka dan tanda beruntun.');
+  }
+
+  if (
+    descRaw.length > 0 &&
+    (descRaw.length > 500 ||
+      countLetters(descRaw) < 3 ||
+      hasControlChars(descRaw, true) ||
+      FORBIDDEN_PROSE_REGEX.test(descRaw))
+  ) {
+    errors.push('Deskripsi genre maksimal 500 karakter, minimal 3 huruf, dan tidak boleh mengandung simbol < > { } \\ ` ^ ~.');
+  }
+
+  return {
+    errors,
+    data: { name, description: descRaw.length > 0 ? descRaw : null }
+  };
 };
 
 // GET /api/genres?search= (Admin & Gamer — REQ-19, REQ-22)
 const getAllGenres = async (req, res) => {
   try {
-    const search = (req.query.search || '').trim();
+    const search = asString(req.query.search).trim();
+    if (search.length > 100 || hasControlChars(search)) {
+      return sendError(res, 400, 'Kata kunci pencarian maksimal 100 karakter.');
+    }
+
     let sql = 'SELECT id, name, description, created_at, updated_at FROM genres';
     const params = [];
 
     if (search) {
-      sql += ' WHERE name LIKE ?';
-      params.push(`%${search}%`);
+      sql += " WHERE name LIKE ? ESCAPE '\\\\'";
+      params.push(`%${escapeLike(search)}%`);
     }
 
     sql += ' ORDER BY name ASC';
@@ -55,23 +118,14 @@ const getGenreById = async (req, res) => {
 // POST /api/genres (Admin — REQ-18, REQ-22)
 const createGenre = async (req, res) => {
   try {
-    const name = (req.body.name || '').trim();
-    const descriptionRaw = req.body.description !== undefined && req.body.description !== null
-      ? String(req.body.description).trim()
-      : '';
-    const description = descriptionRaw.length > 0 ? descriptionRaw : null;
-
-    if (!name) {
-      return sendError(res, 400, 'Nama genre wajib diisi.', ['Nama genre wajib diisi.']);
-    }
-
-    if (name.length > 50) {
-      return sendError(res, 400, 'Nama genre maksimal 50 karakter.', ['Nama genre maksimal 50 karakter.']);
+    const { errors, data } = validateGenrePayload(req.body);
+    if (errors.length > 0) {
+      return sendError(res, 400, errors[0], errors);
     }
 
     const [existing] = await pool.query(
       'SELECT id FROM genres WHERE LOWER(name) = LOWER(?) LIMIT 1',
-      [name]
+      [data.name]
     );
 
     if (existing.length > 0) {
@@ -80,7 +134,7 @@ const createGenre = async (req, res) => {
 
     const [result] = await pool.query(
       'INSERT INTO genres (name, description) VALUES (?, ?)',
-      [name, description]
+      [data.name, data.description]
     );
 
     const [createdRows] = await pool.query(
@@ -112,23 +166,14 @@ const updateGenre = async (req, res) => {
       return sendError(res, 404, 'Genre tidak ditemukan.');
     }
 
-    const name = (req.body.name || '').trim();
-    const descriptionRaw = req.body.description !== undefined && req.body.description !== null
-      ? String(req.body.description).trim()
-      : '';
-    const description = descriptionRaw.length > 0 ? descriptionRaw : null;
-
-    if (!name) {
-      return sendError(res, 400, 'Nama genre wajib diisi.', ['Nama genre wajib diisi.']);
-    }
-
-    if (name.length > 50) {
-      return sendError(res, 400, 'Nama genre maksimal 50 karakter.', ['Nama genre maksimal 50 karakter.']);
+    const { errors, data } = validateGenrePayload(req.body);
+    if (errors.length > 0) {
+      return sendError(res, 400, errors[0], errors);
     }
 
     const [duplicate] = await pool.query(
       'SELECT id FROM genres WHERE LOWER(name) = LOWER(?) AND id != ? LIMIT 1',
-      [name, genreId]
+      [data.name, genreId]
     );
 
     if (duplicate.length > 0) {
@@ -137,7 +182,7 @@ const updateGenre = async (req, res) => {
 
     await pool.query(
       'UPDATE genres SET name = ?, description = ? WHERE id = ?',
-      [name, description, genreId]
+      [data.name, data.description, genreId]
     );
 
     const [updatedRows] = await pool.query(
@@ -168,7 +213,6 @@ const deleteGenre = async (req, res) => {
     await pool.query('DELETE FROM genres WHERE id = ?', [genreId]);
     return sendSuccess(res, 200, 'Genre berhasil dihapus.', null);
   } catch (error) {
-    // ON DELETE RESTRICT: tolak 409 jika genre masih dirujuk oleh tabel games (REQ-21)
     if (error.code === 'ER_ROW_IS_REFERENCED_2' || error.errno === 1451) {
       return sendError(
         res,

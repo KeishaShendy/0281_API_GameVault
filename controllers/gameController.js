@@ -1,47 +1,121 @@
 const pool = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/responseHelper');
 
+const YEAR_REGEX = /^\d{4}$/;
+const GAME_TITLE_REGEX = /^[\p{L}0-9][\p{L}0-9 :'&!?.,()\/+-]*$/u;
+const PLATFORM_REGEX = /^[\p{L}0-9][\p{L}0-9 ,\/+&().-]*$/u;
+const DEVELOPER_REGEX = /^[\p{L}0-9][\p{L}0-9 &'.,()\/-]*$/u;
+const FORBIDDEN_PROSE_REGEX = /[<>{}\\`^~]/;
+
+const asString = (value) => (typeof value === 'string' ? value : '');
+const normalizeSpaces = (raw) => asString(raw).trim().replace(/\s+/g, ' ');
+const countLetters = (value) => (value.match(/\p{L}/gu) || []).length;
+const escapeLike = (value) => value.replace(/[\\%_]/g, '\\$&');
+const hasControlChars = (value, allowMultiline = false) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (allowMultiline && (code === 9 || code === 10 || code === 13)) continue;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+};
+
 const parsePositiveInt = (value) => {
-  const num = Number(value);
-  return Number.isInteger(num) && num > 0 ? num : null;
+  if (value === undefined || value === null || typeof value === 'boolean') return null;
+  const str = String(value).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
 };
 
 const validateGamePayload = (body) => {
-  const genreId = parsePositiveInt(body.genre_id);
-  const title = (body.title || '').trim();
-  const platform = (body.platform || '').trim();
-  const developer = (body.developer || '').trim();
-  const releaseYear = Number(body.release_year);
-  const synopsisRaw = body.synopsis !== undefined && body.synopsis !== null
-    ? String(body.synopsis).trim()
-    : '';
-  const synopsis = synopsisRaw.length > 0 ? synopsisRaw : null;
+  const safe = body && typeof body === 'object' ? body : {};
+  const genreId = parsePositiveInt(safe.genre_id);
+  const title = normalizeSpaces(safe.title);
+  const platform = normalizeSpaces(safe.platform);
+  const developer = normalizeSpaces(safe.developer);
+  const yearStr =
+    safe.release_year !== undefined && safe.release_year !== null && typeof safe.release_year !== 'boolean'
+      ? String(safe.release_year).trim()
+      : '';
+  const releaseYear = YEAR_REGEX.test(yearStr) ? Number(yearStr) : NaN;
+  const synopsisRaw =
+    safe.synopsis !== undefined && safe.synopsis !== null ? asString(safe.synopsis).trim() : '';
 
   const maxYear = new Date().getFullYear() + 1;
   const errors = [];
 
   if (!genreId) errors.push('Genre wajib dipilih dan valid.');
-  if (!title) errors.push('Judul game wajib diisi.');
-  else if (title.length > 120) errors.push('Judul game maksimal 120 karakter.');
-  if (!platform) errors.push('Platform wajib diisi.');
-  else if (platform.length > 60) errors.push('Platform maksimal 60 karakter.');
-  if (!developer) errors.push('Nama pengembang (developer) wajib diisi.');
-  else if (developer.length > 100) errors.push('Nama pengembang maksimal 100 karakter.');
-
+  if (
+    !title ||
+    title.length < 2 ||
+    title.length > 120 ||
+    hasControlChars(title) ||
+    countLetters(title) < 1 ||
+    !GAME_TITLE_REGEX.test(title)
+  ) {
+    errors.push(
+      "Judul game harus 2–120 karakter, diawali huruf/angka, mengandung huruf, dan hanya boleh memakai tanda baca umum (: - ' & ! ? . , ( ) / +)."
+    );
+  }
+  if (
+    !platform ||
+    platform.length < 2 ||
+    platform.length > 60 ||
+    hasControlChars(platform) ||
+    countLetters(platform) < 2 ||
+    !PLATFORM_REGEX.test(platform)
+  ) {
+    errors.push(
+      'Platform harus 2–60 karakter, minimal 2 huruf, dan hanya boleh memakai huruf, angka, spasi, serta (, / + & ( ) . -).'
+    );
+  }
+  if (
+    !developer ||
+    developer.length < 2 ||
+    developer.length > 100 ||
+    hasControlChars(developer) ||
+    countLetters(developer) < 2 ||
+    !DEVELOPER_REGEX.test(developer)
+  ) {
+    errors.push(
+      "Nama developer harus 2–100 karakter, minimal 2 huruf, dan hanya boleh memakai huruf, angka, spasi, serta (& ' . , ( ) / -)."
+    );
+  }
   if (!Number.isInteger(releaseYear) || releaseYear < 1970 || releaseYear > maxYear) {
-    errors.push(`Tahun rilis harus berupa angka bulat antara 1970 sampai ${maxYear}.`);
+    errors.push(`Tahun rilis harus berupa angka bulat 4 digit antara 1970 sampai ${maxYear}.`);
+  }
+  if (
+    synopsisRaw.length > 0 &&
+    (synopsisRaw.length > 2000 ||
+      countLetters(synopsisRaw) < 3 ||
+      hasControlChars(synopsisRaw, true) ||
+      FORBIDDEN_PROSE_REGEX.test(synopsisRaw))
+  ) {
+    errors.push('Sinopsis maksimal 2000 karakter, minimal 3 huruf, dan tidak boleh mengandung simbol < > { } \\ ` ^ ~.');
   }
 
   return {
     errors,
-    data: { genreId, title, platform, releaseYear, developer, synopsis }
+    data: {
+      genreId,
+      title,
+      platform,
+      releaseYear,
+      developer,
+      synopsis: synopsisRaw.length > 0 ? synopsisRaw : null
+    }
   };
 };
 
 // GET /api/games?search=&genre_id= (Admin & Gamer — REQ-24, REQ-27)
 const getAllGames = async (req, res) => {
   try {
-    const search = (req.query.search || '').trim();
+    const search = asString(req.query.search).trim();
+    if (search.length > 100 || hasControlChars(search)) {
+      return sendError(res, 400, 'Kata kunci pencarian maksimal 100 karakter.');
+    }
+
     const genreIdParam = req.query.genre_id !== undefined ? String(req.query.genre_id).trim() : '';
 
     let sql = `SELECT g.id, g.genre_id, gn.name AS genre_name, g.title, g.platform,
@@ -61,8 +135,8 @@ const getAllGames = async (req, res) => {
     }
 
     if (search) {
-      sql += ' AND (g.title LIKE ? OR g.platform LIKE ?)';
-      const keyword = `%${search}%`;
+      sql += " AND (g.title LIKE ? ESCAPE '\\\\' OR g.platform LIKE ? ESCAPE '\\\\')";
+      const keyword = `%${escapeLike(search)}%`;
       params.push(keyword, keyword);
     }
 
@@ -220,7 +294,6 @@ const deleteGame = async (req, res) => {
     await pool.query('DELETE FROM games WHERE id = ?', [gameId]);
     return sendSuccess(res, 200, 'Judul game berhasil dihapus dari katalog.', null);
   } catch (error) {
-    // ON DELETE RESTRICT: tolak 409 jika game masih dirujuk oleh tabel journals (REQ-26)
     if (error.code === 'ER_ROW_IS_REFERENCED_2' || error.errno === 1451) {
       return sendError(
         res,

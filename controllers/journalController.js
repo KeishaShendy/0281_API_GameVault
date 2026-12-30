@@ -2,20 +2,46 @@ const pool = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/responseHelper');
 
 const VALID_PLAY_STATUS = ['PLAYING', 'COMPLETED', 'ON_HOLD', 'DROPPED'];
+const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const HOURS_REGEX = /^\d{1,5}(\.\d)?$/;
+const JOURNAL_TITLE_REGEX = /^[\p{L}0-9][\p{L}0-9 :'&!?.,()\/+-]*$/u;
+const FORBIDDEN_PROSE_REGEX = /[<>{}\\`^~]/;
 
-const parsePositiveInt = (value) => {
-  const num = Number(value);
-  return Number.isInteger(num) && num > 0 ? num : null;
+const asString = (value) => (typeof value === 'string' ? value : '');
+const normalizeSpaces = (raw) => asString(raw).trim().replace(/\s+/g, ' ');
+const countLetters = (value) => (value.match(/\p{L}/gu) || []).length;
+const escapeLike = (value) => value.replace(/[\\%_]/g, '\\$&');
+const hasControlChars = (value, allowMultiline = false) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (allowMultiline && (code === 9 || code === 10 || code === 13)) continue;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
 };
 
-// Ambil user id dan role dari payload JWT yang dipasang verifyToken
+const parsePositiveInt = (value) => {
+  if (value === undefined || value === null || typeof value === 'boolean') return null;
+  const str = String(value).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+};
+
 const getAuthUserId = (req) => parsePositiveInt(req.user?.id ?? req.user?.user_id ?? req.user?.sub);
 const isAdmin = (req) => String(req.user?.role || '').toUpperCase() === 'ADMIN';
+const isGamer = (req) => String(req.user?.role || '').toUpperCase() === 'GAMER';
+
+const getLocalTodayIso = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
 
 const isValidDateString = (value) => {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    return false;
-  }
+  if (typeof value !== 'string' || !DATE_REGEX.test(value)) return false;
   const [year, month, day] = value.split('-').map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
   return (
@@ -28,19 +54,42 @@ const isValidDateString = (value) => {
 const validateJournalPayload = (body) => {
   const safeBody = body && typeof body === 'object' ? body : {};
   const gameId = parsePositiveInt(safeBody.game_id);
-  const entryTitle = typeof safeBody.entry_title === 'string' ? safeBody.entry_title.trim() : '';
-  const reviewContent = typeof safeBody.review_content === 'string' ? safeBody.review_content.trim() : '';
-  const playStatus = typeof safeBody.play_status === 'string' ? safeBody.play_status.trim().toUpperCase() : '';
-  const playedDate = typeof safeBody.played_date === 'string' ? safeBody.played_date.trim() : '';
+  const entryTitle = normalizeSpaces(safeBody.entry_title);
+  const reviewContent = asString(safeBody.review_content).trim();
+  const playStatus = asString(safeBody.play_status).trim().toUpperCase();
+  const playedDate = asString(safeBody.played_date).trim();
 
   const errors = [];
 
   if (!gameId) errors.push('Game wajib dipilih dan valid.');
 
-  if (!entryTitle) errors.push('Judul entri jurnal wajib diisi.');
-  else if (entryTitle.length > 120) errors.push('Judul entri jurnal maksimal 120 karakter.');
+  if (!entryTitle) {
+    errors.push('Judul entri jurnal wajib diisi.');
+  } else if (
+    entryTitle.length < 3 ||
+    entryTitle.length > 120 ||
+    countLetters(entryTitle) < 2 ||
+    hasControlChars(entryTitle) ||
+    !JOURNAL_TITLE_REGEX.test(entryTitle)
+  ) {
+    errors.push(
+      "Judul entri jurnal harus 3–120 karakter, diawali huruf/angka, minimal 2 huruf, dan hanya boleh memakai tanda baca umum (: - ' & ! ? . , ( ) / +)."
+    );
+  }
 
-  if (!reviewContent) errors.push('Isi ulasan/catatan bermain wajib diisi.');
+  if (!reviewContent) {
+    errors.push('Isi ulasan/catatan bermain wajib diisi.');
+  } else if (
+    reviewContent.length < 10 ||
+    reviewContent.length > 5000 ||
+    countLetters(reviewContent) < 3 ||
+    hasControlChars(reviewContent, true) ||
+    FORBIDDEN_PROSE_REGEX.test(reviewContent)
+  ) {
+    errors.push(
+      'Isi ulasan bermain harus 10–5000 karakter, minimal 3 huruf, dan tidak boleh mengandung simbol < > { } \\ ` ^ ~.'
+    );
+  }
 
   const ratingRaw = safeBody.rating;
   const rating =
@@ -55,20 +104,20 @@ const validateJournalPayload = (body) => {
     errors.push(`Status bermain harus salah satu dari: ${VALID_PLAY_STATUS.join(', ')}.`);
   }
 
-  const playHoursRaw = safeBody.play_hours;
-  const playHours =
-    playHoursRaw !== undefined &&
-    playHoursRaw !== null &&
-    typeof playHoursRaw !== 'boolean' &&
-    String(playHoursRaw).trim() !== ''
-      ? Number(playHoursRaw)
-      : NaN;
+  const hoursStr =
+    safeBody.play_hours !== undefined && safeBody.play_hours !== null && typeof safeBody.play_hours !== 'boolean'
+      ? String(safeBody.play_hours).trim().replace(',', '.')
+      : '';
+  const playHours = HOURS_REGEX.test(hoursStr) ? Number(hoursStr) : NaN;
   if (!Number.isFinite(playHours) || playHours < 0 || playHours > 99999.9) {
-    errors.push('Durasi bermain (play_hours) harus berupa angka antara 0 sampai 99999.9.');
+    errors.push('Durasi bermain harus berupa angka 0.0 sampai 99999.9 (maksimal 1 angka desimal).');
   }
 
+  const todayIso = getLocalTodayIso();
   if (!isValidDateString(playedDate)) {
-    errors.push('Tanggal bermain (played_date) harus berformat valid YYYY-MM-DD.');
+    errors.push('Tanggal bermain (played_date) harus berformat kalender valid YYYY-MM-DD.');
+  } else if (playedDate < '1970-01-01' || playedDate > todayIso) {
+    errors.push('Tanggal bermain harus antara tahun 1970 hingga hari ini.');
   }
 
   return {
@@ -88,7 +137,7 @@ const BASE_SELECT_SQL = `
   INNER JOIN users u ON j.user_id = u.id
 `;
 
-// GET /api/journals?search=&status=&rating=&game_id=&user_id= (alias: play_status)
+// GET /api/journals?search=&status=&rating=&game_id=&user_id=
 const getAllJournals = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
@@ -96,7 +145,11 @@ const getAllJournals = async (req, res) => {
       return sendError(res, 401, 'Sesi pengguna tidak valid.');
     }
 
-    const search = (req.query.search || '').trim();
+    const search = asString(req.query.search).trim();
+    if (search.length > 100 || hasControlChars(search)) {
+      return sendError(res, 400, 'Kata kunci pencarian maksimal 100 karakter.');
+    }
+
     const rawStatus = req.query.status !== undefined ? req.query.status : req.query.play_status;
     const playStatusParam = rawStatus !== undefined ? String(rawStatus).trim().toUpperCase() : '';
     const ratingParam = req.query.rating !== undefined ? String(req.query.rating).trim() : '';
@@ -106,7 +159,6 @@ const getAllJournals = async (req, res) => {
     let sql = `${BASE_SELECT_SQL} WHERE 1=1`;
     const params = [];
 
-    // GAMER hanya melihat jurnal miliknya sendiri; ADMIN bisa melihat semua atau filter user_id
     if (!isAdmin(req)) {
       sql += ' AND j.user_id = ?';
       params.push(authUserId);
@@ -150,8 +202,8 @@ const getAllJournals = async (req, res) => {
     }
 
     if (search) {
-      sql += ' AND (j.entry_title LIKE ? OR j.review_content LIKE ? OR g.title LIKE ?)';
-      const keyword = `%${search}%`;
+      sql += " AND (j.entry_title LIKE ? ESCAPE '\\\\' OR j.review_content LIKE ? ESCAPE '\\\\' OR g.title LIKE ? ESCAPE '\\\\')";
+      const keyword = `%${escapeLike(search)}%`;
       params.push(keyword, keyword, keyword);
     }
 
@@ -190,7 +242,7 @@ const getJournalById = async (req, res) => {
     }
 
     if (!isAdmin(req) && Number(rows[0].user_id) !== authUserId) {
-      return sendError(res, 403, 'Kamu tidak memiliki izin untuk melihat jurnal milik pengguna lain.');
+      return sendError(res, 403, 'Anda tidak memiliki izin untuk melihat jurnal milik pengguna lain.');
     }
 
     return sendSuccess(res, 200, 'Detail jurnal bermain berhasil diambil.', rows[0]);
@@ -200,12 +252,15 @@ const getJournalById = async (req, res) => {
   }
 };
 
-// POST /api/journals (Khusus GAMER — diproteksi requireRole('GAMER') di routes/journalRoutes.js)
+// POST /api/journals (Khusus GAMER — REQ-29, REQ-34)
 const createJournal = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
     if (!authUserId) {
       return sendError(res, 401, 'Sesi pengguna tidak valid.');
+    }
+    if (!isGamer(req)) {
+      return sendError(res, 403, 'Hanya peran Gamer yang dapat membuat jurnal bermain.');
     }
 
     const { errors, data } = validateJournalPayload(req.body);
@@ -248,12 +303,15 @@ const createJournal = async (req, res) => {
   }
 };
 
-// PUT /api/journals/:id (Khusus GAMER pemilik jurnal — diproteksi requireRole('GAMER') di route + cek ownership)
+// PUT /api/journals/:id (Khusus GAMER pemilik — REQ-31, REQ-34)
 const updateJournal = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
     if (!authUserId) {
       return sendError(res, 401, 'Sesi pengguna tidak valid.');
+    }
+    if (!isGamer(req)) {
+      return sendError(res, 403, 'Hanya peran Gamer yang dapat mengubah jurnal bermain.');
     }
 
     const journalId = parsePositiveInt(req.params.id);
@@ -269,9 +327,8 @@ const updateJournal = async (req, res) => {
       return sendError(res, 404, 'Jurnal bermain tidak ditemukan.');
     }
 
-    // Hanya pemilik jurnal yang boleh mengedit isi ulasannya sendiri
     if (Number(existingRows[0].user_id) !== authUserId) {
-      return sendError(res, 403, 'Kamu hanya dapat mengubah jurnal milikmu sendiri.');
+      return sendError(res, 403, 'Anda hanya dapat mengubah jurnal milik Anda sendiri.');
     }
 
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -321,7 +378,7 @@ const updateJournal = async (req, res) => {
   }
 };
 
-// DELETE /api/journals/:id (GAMER pemilik jurnal atau ADMIN untuk moderasi)
+// DELETE /api/journals/:id (GAMER pemilik atau ADMIN moderasi — REQ-32, REQ-34)
 const deleteJournal = async (req, res) => {
   try {
     const authUserId = getAuthUserId(req);
@@ -342,9 +399,8 @@ const deleteJournal = async (req, res) => {
       return sendError(res, 404, 'Jurnal bermain tidak ditemukan.');
     }
 
-    // Pemilik boleh hapus jurnal sendiri; ADMIN boleh hapus untuk moderasi
     if (!isAdmin(req) && Number(existingRows[0].user_id) !== authUserId) {
-      return sendError(res, 403, 'Kamu tidak memiliki izin untuk menghapus jurnal ini.');
+      return sendError(res, 403, 'Anda tidak memiliki izin untuk menghapus jurnal ini.');
     }
 
     await pool.query('DELETE FROM journals WHERE id = ?', [journalId]);
