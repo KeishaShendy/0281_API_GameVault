@@ -5,17 +5,26 @@ const { sendError } = require('../utils/responseHelper');
 const JWT_ISSUER = process.env.JWT_ISSUER || 'gamevault-api';
 const JWT_AUDIENCE = process.env.JWT_AUDIENCE || 'gamevault-android';
 
+const parsePositiveInt = (value) => {
+  if (value === undefined || value === null || typeof value === 'boolean') return null;
+  const str = String(value).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+};
+
 const verifyToken = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
       return sendError(res, 401, 'Token autentikasi tidak ditemukan.');
     }
 
-    const token = authHeader.split(' ')[1];
-    if (!token) {
+    const parts = authHeader.trim().split(/\s+/);
+    if (parts.length !== 2 || !parts[1]) {
       return sendError(res, 401, 'Format header Authorization tidak valid.');
     }
+    const token = parts[1];
 
     let decoded;
     try {
@@ -28,8 +37,8 @@ const verifyToken = async (req, res, next) => {
       return sendError(res, 401, 'Access token tidak valid atau sudah kedaluwarsa.');
     }
 
-    const userId = Number(decoded.sub);
-    if (!Number.isInteger(userId) || userId <= 0) {
+    const userId = parsePositiveInt(decoded.sub);
+    if (!userId) {
       return sendError(res, 401, 'Identitas pengguna pada token tidak valid.');
     }
 

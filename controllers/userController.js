@@ -2,12 +2,83 @@ const bcrypt = require('bcrypt');
 const pool = require('../config/db');
 const { sendSuccess, sendError } = require('../utils/responseHelper');
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const VALID_ROLES = ['ADMIN', 'GAMER'];
+const FULL_NAME_REGEX = /^[\p{L}](?:[\p{L} '.-]*[\p{L}.])?$/u;
+const USERNAME_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9._]{1,48}[a-zA-Z0-9])$/;
+const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+
+const asString = (value) => (typeof value === 'string' ? value : '');
+const normalizeSpaces = (raw) => asString(raw).trim().replace(/\s+/g, ' ');
+const countLetters = (value) => (value.match(/\p{L}/gu) || []).length;
+const hasControlChars = (value) => {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+};
 
 const parsePositiveInt = (value) => {
-  const num = Number(value);
-  return Number.isInteger(num) && num > 0 ? num : null;
+  if (value === undefined || value === null || typeof value === 'boolean') return null;
+  const str = String(value).trim();
+  if (!/^\d+$/.test(str)) return null;
+  const num = Number(str);
+  return Number.isSafeInteger(num) && num > 0 ? num : null;
+};
+
+const validateFullName = (raw) => {
+  const value = normalizeSpaces(raw);
+  if (!value) return { error: 'Nama lengkap wajib diisi.', value };
+  if (value.length < 2 || value.length > 100) {
+    return { error: 'Nama lengkap harus terdiri dari 2 sampai 100 karakter.', value };
+  }
+  if (hasControlChars(value) || /\d/.test(value) || countLetters(value) < 2 || !FULL_NAME_REGEX.test(value)) {
+    return {
+      error: "Nama lengkap hanya boleh berisi huruf, spasi, apostrof ('), tanda hubung (-), atau titik gelar (.), tanpa angka.",
+      value
+    };
+  }
+  return { error: null, value };
+};
+
+const validateUsername = (raw) => {
+  const value = asString(raw).trim();
+  if (!value) return { error: 'Username wajib diisi.', value };
+  if (value.length < 3 || value.length > 50) {
+    return { error: 'Username harus terdiri dari 3 sampai 50 karakter.', value };
+  }
+  if (hasControlChars(value) || value.includes('..') || countLetters(value) < 1 || !USERNAME_REGEX.test(value)) {
+    return {
+      error: 'Username hanya boleh berisi huruf, angka, titik (.), atau garis bawah (_), tanpa spasi dan wajib mengandung huruf.',
+      value
+    };
+  }
+  return { error: null, value };
+};
+
+const validateEmail = (raw) => {
+  const value = asString(raw).trim().toLowerCase();
+  if (!value) return { error: 'Alamat email wajib diisi.', value };
+  if (value.length > 100) return { error: 'Alamat email maksimal 100 karakter.', value };
+  if (hasControlChars(value) || value.includes('..') || !EMAIL_REGEX.test(value)) {
+    return { error: 'Format alamat email tidak valid.', value };
+  }
+  return { error: null, value };
+};
+
+const validatePassword = (raw, { required = true, isNew = false } = {}) => {
+  if (!required && (raw === undefined || raw === null || raw === '')) {
+    return { error: null, value: '' };
+  }
+  if (typeof raw !== 'string') return { error: 'Format kata sandi tidak valid.', value: '' };
+  if (!raw.trim() || raw !== raw.trim() || hasControlChars(raw)) {
+    return { error: 'Kata sandi tidak boleh hanya berisi spasi atau diawali/diakhiri spasi.', value: '' };
+  }
+  if (raw.length < 8) {
+    return { error: isNew ? 'Kata sandi baru minimal 8 karakter.' : 'Kata sandi minimal 8 karakter.', value: '' };
+  }
+  if (raw.length > 72) return { error: 'Kata sandi maksimal 72 karakter.', value: '' };
+  return { error: null, value: raw };
 };
 
 // GET /api/users/me (REQ-5, REQ-6, REQ-14)
@@ -24,28 +95,23 @@ const getMyProfile = async (req, res) => {
 // PUT /api/users/me (REQ-12, REQ-15)
 const updateMyProfile = async (req, res) => {
   try {
-    if (req.body.role !== undefined && req.body.role !== req.user.role) {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (body.role !== undefined && String(body.role).trim().toUpperCase() !== req.user.role) {
       return sendError(res, 403, 'Pengguna tidak diizinkan mengubah peran akun melalui profil.');
     }
 
-    const fullName = (req.body.full_name || '').trim();
-    const username = (req.body.username || '').trim();
-    const newPassword = req.body.password ? String(req.body.password) : '';
+    const fullNameCheck = validateFullName(body.full_name);
+    const usernameCheck = validateUsername(body.username);
+    const passwordCheck = validatePassword(body.password, { required: false, isNew: true });
 
-    const errors = [];
-    if (!fullName) errors.push('Nama lengkap wajib diisi.');
-    if (!username) errors.push('Username wajib diisi.');
-    if (newPassword.length > 0 && newPassword.length < 8) {
-      errors.push('Kata sandi baru minimal 8 karakter.');
-    }
-
+    const errors = [fullNameCheck.error, usernameCheck.error, passwordCheck.error].filter(Boolean);
     if (errors.length > 0) {
       return sendError(res, 400, errors[0], errors);
     }
 
     const [existing] = await pool.query(
-      'SELECT id FROM users WHERE username = ? AND id != ? LIMIT 1',
-      [username, req.user.id]
+      'SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ? LIMIT 1',
+      [usernameCheck.value, req.user.id]
     );
 
     if (existing.length > 0) {
@@ -54,11 +120,11 @@ const updateMyProfile = async (req, res) => {
 
     let passwordChanged = false;
 
-    if (newPassword.length >= 8) {
-      const passwordHash = await bcrypt.hash(newPassword, 10);
+    if (passwordCheck.value.length >= 8) {
+      const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
       await pool.query(
         'UPDATE users SET full_name = ?, username = ?, password_hash = ? WHERE id = ?',
-        [fullName, username, passwordHash, req.user.id]
+        [fullNameCheck.value, usernameCheck.value, passwordHash, req.user.id]
       );
       await pool.query(
         'UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
@@ -68,7 +134,7 @@ const updateMyProfile = async (req, res) => {
     } else {
       await pool.query(
         'UPDATE users SET full_name = ?, username = ? WHERE id = ?',
-        [fullName, username, req.user.id]
+        [fullNameCheck.value, usernameCheck.value, req.user.id]
       );
     }
 
@@ -94,7 +160,11 @@ const updateMyProfile = async (req, res) => {
 // GET /api/users?search= (Admin — REQ-14, REQ-17)
 const getAllUsers = async (req, res) => {
   try {
-    const search = (req.query.search || '').trim();
+    const search = asString(req.query.search).trim();
+    if (search.length > 100 || hasControlChars(search)) {
+      return sendError(res, 400, 'Kata kunci pencarian maksimal 100 karakter.');
+    }
+
     let sql = `SELECT id, full_name, username, email, role, created_at, updated_at
                FROM users`;
     const params = [];
@@ -145,17 +215,19 @@ const getUserById = async (req, res) => {
 // POST /api/users (Admin — REQ-13, REQ-17)
 const createUser = async (req, res) => {
   try {
-    const fullName = (req.body.full_name || '').trim();
-    const username = (req.body.username || '').trim();
-    const email = (req.body.email || '').trim().toLowerCase();
-    const password = req.body.password ? String(req.body.password) : '';
-    const role = (req.body.role || '').trim().toUpperCase();
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const fullNameCheck = validateFullName(body.full_name);
+    const usernameCheck = validateUsername(body.username);
+    const emailCheck = validateEmail(body.email);
+    const passwordCheck = validatePassword(body.password, { required: true });
+    const role = asString(body.role).trim().toUpperCase();
 
-    const errors = [];
-    if (!fullName) errors.push('Nama lengkap wajib diisi.');
-    if (!username) errors.push('Username wajib diisi.');
-    if (!email || !EMAIL_REGEX.test(email)) errors.push('Format alamat email tidak valid.');
-    if (password.length < 8) errors.push('Kata sandi minimal 8 karakter.');
+    const errors = [
+      fullNameCheck.error,
+      usernameCheck.error,
+      emailCheck.error,
+      passwordCheck.error
+    ].filter(Boolean);
     if (!VALID_ROLES.includes(role)) errors.push('Peran harus bernilai ADMIN atau GAMER.');
 
     if (errors.length > 0) {
@@ -163,23 +235,23 @@ const createUser = async (req, res) => {
     }
 
     const [existing] = await pool.query(
-      'SELECT id, username, email FROM users WHERE username = ? OR email = ? LIMIT 1',
-      [username, email]
+      'SELECT id, username, email FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?) LIMIT 1',
+      [usernameCheck.value, emailCheck.value]
     );
 
     if (existing.length > 0) {
       const msg =
-        existing[0].email === email
+        existing[0].email.toLowerCase() === emailCheck.value
           ? 'Alamat email sudah terdaftar.'
           : 'Username sudah digunakan.';
       return sendError(res, 409, msg);
     }
 
-    const passwordHash = await bcrypt.hash(password, 10);
+    const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
     const [result] = await pool.query(
       `INSERT INTO users (full_name, username, email, password_hash, role)
        VALUES (?, ?, ?, ?, ?)`,
-      [fullName, username, email, passwordHash, role]
+      [fullNameCheck.value, usernameCheck.value, emailCheck.value, passwordHash, role]
     );
 
     const [createdRows] = await pool.query(
@@ -212,60 +284,58 @@ const updateUser = async (req, res) => {
     }
 
     const targetUser = existingUsers[0];
-    const fullName = (req.body.full_name || '').trim();
-    const username = (req.body.username || '').trim();
-    const email = (req.body.email || '').trim().toLowerCase();
-    const role = (req.body.role || '').trim().toUpperCase();
-    const newPassword = req.body.password ? String(req.body.password) : '';
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const fullNameCheck = validateFullName(body.full_name);
+    const usernameCheck = validateUsername(body.username);
+    const emailCheck = validateEmail(body.email);
+    const passwordCheck = validatePassword(body.password, { required: false, isNew: true });
+    const role = asString(body.role).trim().toUpperCase();
 
-    const errors = [];
-    if (!fullName) errors.push('Nama lengkap wajib diisi.');
-    if (!username) errors.push('Username wajib diisi.');
-    if (!email || !EMAIL_REGEX.test(email)) errors.push('Format alamat email tidak valid.');
+    const errors = [
+      fullNameCheck.error,
+      usernameCheck.error,
+      emailCheck.error,
+      passwordCheck.error
+    ].filter(Boolean);
     if (!VALID_ROLES.includes(role)) errors.push('Peran harus bernilai ADMIN atau GAMER.');
-    if (newPassword.length > 0 && newPassword.length < 8) {
-      errors.push('Kata sandi baru minimal 8 karakter.');
-    }
 
     if (errors.length > 0) {
       return sendError(res, 400, errors[0], errors);
     }
 
-    // Larang Admin menurunkan peran akunnya sendiri
-    if (targetId === req.user.id && role !== 'ADMIN') {
+    if (targetId === Number(req.user.id) && role !== 'ADMIN') {
       return sendError(res, 403, 'Admin tidak diizinkan menurunkan peran akun miliknya sendiri.');
     }
 
     const [duplicates] = await pool.query(
-      'SELECT id, username, email FROM users WHERE (username = ? OR email = ?) AND id != ? LIMIT 1',
-      [username, email, targetId]
+      'SELECT id, username, email FROM users WHERE (LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)) AND id != ? LIMIT 1',
+      [usernameCheck.value, emailCheck.value, targetId]
     );
 
     if (duplicates.length > 0) {
       const msg =
-        duplicates[0].email === email
+        duplicates[0].email.toLowerCase() === emailCheck.value
           ? 'Alamat email sudah digunakan pengguna lain.'
           : 'Username sudah digunakan pengguna lain.';
       return sendError(res, 409, msg);
     }
 
     const roleChanged = targetUser.role !== role;
-    const passwordChanged = newPassword.length >= 8;
+    const passwordChanged = passwordCheck.value.length >= 8;
 
     if (passwordChanged) {
-      const passwordHash = await bcrypt.hash(newPassword, 10);
+      const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
       await pool.query(
         'UPDATE users SET full_name = ?, username = ?, email = ?, role = ?, password_hash = ? WHERE id = ?',
-        [fullName, username, email, role, passwordHash, targetId]
+        [fullNameCheck.value, usernameCheck.value, emailCheck.value, role, passwordHash, targetId]
       );
     } else {
       await pool.query(
         'UPDATE users SET full_name = ?, username = ?, email = ?, role = ? WHERE id = ?',
-        [fullName, username, email, role, targetId]
+        [fullNameCheck.value, usernameCheck.value, emailCheck.value, role, targetId]
       );
     }
 
-    // REQ-12: Cabut seluruh sesi aktif pengguna jika kata sandi atau role berubah
     if (passwordChanged || roleChanged) {
       await pool.query(
         'UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
@@ -293,8 +363,7 @@ const deleteUser = async (req, res) => {
       return sendError(res, 400, 'ID pengguna tidak valid.');
     }
 
-    // REQ-16 & Tabel 4.2: Tolak 403 bila Admin mencoba menghapus akunnya sendiri
-    if (targetId === req.user.id) {
+    if (targetId === Number(req.user.id)) {
       return sendError(res, 403, 'Admin tidak dapat menghapus akun miliknya sendiri yang sedang aktif.');
     }
 
@@ -303,7 +372,6 @@ const deleteUser = async (req, res) => {
       return sendError(res, 404, 'Pengguna tidak ditemukan.');
     }
 
-    // ON DELETE CASCADE otomatis menghapus journals dan user_sessions milik pengguna terkait
     await pool.query('DELETE FROM users WHERE id = ?', [targetId]);
 
     return sendSuccess(
