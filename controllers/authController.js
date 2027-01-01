@@ -6,12 +6,14 @@ const { sendSuccess, sendError } = require('../utils/responseHelper');
 
 const FULL_NAME_REGEX = /^[\p{L}](?:[\p{L} '.-]*[\p{L}.])?$/u;
 const USERNAME_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9._]{1,48}[a-zA-Z0-9])$/;
-const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const EMAIL_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9._%+-]*[a-zA-Z0-9])?@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
 
 const JWT_ISSUER = process.env.JWT_ISSUER || 'gamevault-api';
 const JWT_AUDIENCE = process.env.JWT_AUDIENCE || 'gamevault-android';
 const JWT_ACCESS_EXPIRES_IN = process.env.JWT_ACCESS_EXPIRES_IN || '15m';
-const REFRESH_TOKEN_DAYS = Number(process.env.REFRESH_TOKEN_DAYS || 7);
+const PARSED_REFRESH_DAYS = Number(process.env.REFRESH_TOKEN_DAYS);
+const REFRESH_TOKEN_DAYS =
+  Number.isInteger(PARSED_REFRESH_DAYS) && PARSED_REFRESH_DAYS > 0 ? PARSED_REFRESH_DAYS : 7;
 
 const asString = (value) => (typeof value === 'string' ? value : '');
 const normalizeSpaces = (raw) => asString(raw).trim().replace(/\s+/g, ' ');
@@ -30,7 +32,15 @@ const validateFullName = (raw) => {
   if (value.length < 2 || value.length > 100) {
     return { error: 'Nama lengkap harus terdiri dari 2 sampai 100 karakter.', value };
   }
-  if (hasControlChars(value) || /\d/.test(value) || countLetters(value) < 2 || !FULL_NAME_REGEX.test(value)) {
+  if (
+    hasControlChars(value) ||
+    /\d/.test(value) ||
+    value.includes('--') ||
+    value.includes("''") ||
+    value.includes('..') ||
+    countLetters(value) < 2 ||
+    !FULL_NAME_REGEX.test(value)
+  ) {
     return {
       error: "Nama lengkap hanya boleh berisi huruf, spasi, apostrof ('), tanda hubung (-), atau titik gelar (.), tanpa angka.",
       value
@@ -70,17 +80,19 @@ const validatePassword = (raw) => {
     return { error: 'Kata sandi tidak boleh hanya berisi spasi atau diawali/diakhiri spasi.', value: '' };
   }
   if (raw.length < 8) return { error: 'Kata sandi minimal 8 karakter.', value: '' };
-  if (raw.length > 72) return { error: 'Kata sandi maksimal 72 karakter.', value: '' };
+  if (Buffer.byteLength(raw, 'utf8') > 72) {
+    return { error: 'Kata sandi maksimal 72 byte (72 karakter standar).', value: '' };
+  }
   return { error: null, value: raw };
 };
 
-const validateIdentifier = (raw) => {
+const validateLoginIdentifier = (raw) => {
   const value = asString(raw).trim();
   if (!value) return { error: 'Email atau username wajib diisi.', value };
-  if (value.length < 3 || value.length > 100 || /\s/.test(value) || hasControlChars(value)) {
-    return { error: 'Email atau username tidak valid.', value };
+  if (value.length > 100 || /\s/.test(value) || hasControlChars(value)) {
+    return { error: 'Format email atau username tidak valid.', value };
   }
-  return value.includes('@') ? validateEmail(value) : validateUsername(value);
+  return { error: null, value };
 };
 
 const hashToken = (rawToken) =>
@@ -103,12 +115,6 @@ const generateAccessToken = (user) =>
   );
 
 const generateOpaqueRefreshToken = () => crypto.randomBytes(32).toString('hex');
-
-const getRefreshExpiryDate = () => {
-  const expiresAt = new Date();
-  expiresAt.setDate(expiresAt.getDate() + REFRESH_TOKEN_DAYS);
-  return expiresAt;
-};
 
 // POST /api/auth/register (REQ-1, REQ-2)
 const register = async (req, res) => {
@@ -145,7 +151,6 @@ const register = async (req, res) => {
 
     const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
 
-    // Role ditetapkan paksa sebagai GAMER oleh backend (REQ-1)
     const [result] = await pool.query(
       `INSERT INTO users (full_name, username, email, password_hash, role)
        VALUES (?, ?, ?, ?, 'GAMER')`,
@@ -162,6 +167,9 @@ const register = async (req, res) => {
 
     return sendSuccess(res, 201, 'Registrasi berhasil. Silakan masuk dengan akun Anda.', newUser);
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return sendError(res, 409, 'Username atau alamat email sudah terdaftar.');
+    }
     console.error('Error register:', error.message);
     return sendError(res, 500, 'Terjadi kesalahan pada server saat registrasi.');
   }
@@ -171,7 +179,7 @@ const register = async (req, res) => {
 const login = async (req, res) => {
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
-    const idCheck = validateIdentifier(body.identifier);
+    const idCheck = validateLoginIdentifier(body.identifier);
     const passCheck = validatePassword(body.password);
 
     const errors = [idCheck.error, passCheck.error].filter(Boolean);
@@ -209,12 +217,11 @@ const login = async (req, res) => {
     const refreshToken = generateOpaqueRefreshToken();
     const refreshTokenHash = hashToken(refreshToken);
     const sessionFamilyId = crypto.randomUUID();
-    const refreshExpiresAt = getRefreshExpiryDate();
 
     await pool.query(
       `INSERT INTO user_sessions (user_id, session_family_id, refresh_token_hash, refresh_expires_at)
-       VALUES (?, ?, ?, ?)`,
-      [safeUser.id, sessionFamilyId, refreshTokenHash, refreshExpiresAt]
+       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? DAY))`,
+      [safeUser.id, sessionFamilyId, refreshTokenHash, REFRESH_TOKEN_DAYS]
     );
 
     return sendSuccess(res, 200, 'Login berhasil.', {
@@ -231,14 +238,15 @@ const login = async (req, res) => {
 // POST /api/auth/refresh (REQ-7, REQ-8)
 const refresh = async (req, res) => {
   const rawRefreshToken = asString(req.body?.refresh_token).trim();
-  if (!rawRefreshToken || rawRefreshToken.length > 256 || /\s/.test(rawRefreshToken)) {
+  if (!rawRefreshToken || rawRefreshToken.length > 256 || /\s/.test(rawRefreshToken) || hasControlChars(rawRefreshToken)) {
     return sendError(res, 400, 'Refresh token wajib disertakan dengan format yang valid.');
   }
 
   const tokenHash = hashToken(rawRefreshToken);
-  const conn = await pool.getConnection();
+  let conn = null;
 
   try {
+    conn = await pool.getConnection();
     await conn.beginTransaction();
 
     const [updateResult] = await conn.query(
@@ -295,12 +303,11 @@ const refresh = async (req, res) => {
     const newAccessToken = generateAccessToken(currentUser);
     const newRefreshToken = generateOpaqueRefreshToken();
     const newRefreshTokenHash = hashToken(newRefreshToken);
-    const newRefreshExpiresAt = getRefreshExpiryDate();
 
     await conn.query(
       `INSERT INTO user_sessions (user_id, session_family_id, refresh_token_hash, refresh_expires_at)
-       VALUES (?, ?, ?, ?)`,
-      [currentUser.id, sessionFamilyId, newRefreshTokenHash, newRefreshExpiresAt]
+       VALUES (?, ?, ?, DATE_ADD(NOW(), INTERVAL ? DAY))`,
+      [currentUser.id, sessionFamilyId, newRefreshTokenHash, REFRESH_TOKEN_DAYS]
     );
 
     await conn.commit();
@@ -311,11 +318,15 @@ const refresh = async (req, res) => {
       user: currentUser
     });
   } catch (error) {
-    await conn.rollback();
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {}
+    }
     console.error('Error refresh token:', error.message);
     return sendError(res, 500, 'Terjadi kesalahan pada server saat memperbarui token.');
   } finally {
-    conn.release();
+    if (conn) conn.release();
   }
 };
 
@@ -323,7 +334,7 @@ const refresh = async (req, res) => {
 const logout = async (req, res) => {
   try {
     const rawRefreshToken = asString(req.body?.refresh_token).trim();
-    if (!rawRefreshToken || rawRefreshToken.length > 256 || /\s/.test(rawRefreshToken)) {
+    if (!rawRefreshToken || rawRefreshToken.length > 256 || /\s/.test(rawRefreshToken) || hasControlChars(rawRefreshToken)) {
       return sendError(res, 400, 'Refresh token wajib disertakan untuk logout.');
     }
 
