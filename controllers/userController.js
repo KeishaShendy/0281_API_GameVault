@@ -5,11 +5,12 @@ const { sendSuccess, sendError } = require('../utils/responseHelper');
 const VALID_ROLES = ['ADMIN', 'GAMER'];
 const FULL_NAME_REGEX = /^[\p{L}](?:[\p{L} '.-]*[\p{L}.])?$/u;
 const USERNAME_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9._]{1,48}[a-zA-Z0-9])$/;
-const EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
+const EMAIL_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9._%+-]*[a-zA-Z0-9])?@[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
 
 const asString = (value) => (typeof value === 'string' ? value : '');
 const normalizeSpaces = (raw) => asString(raw).trim().replace(/\s+/g, ' ');
 const countLetters = (value) => (value.match(/\p{L}/gu) || []).length;
+const escapeLike = (value) => value.replace(/[\\%_]/g, '\\$&');
 const hasControlChars = (value) => {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
@@ -19,7 +20,7 @@ const hasControlChars = (value) => {
 };
 
 const parsePositiveInt = (value) => {
-  if (value === undefined || value === null || typeof value === 'boolean') return null;
+  if (typeof value !== 'string' && typeof value !== 'number') return null;
   const str = String(value).trim();
   if (!/^\d+$/.test(str)) return null;
   const num = Number(str);
@@ -32,7 +33,15 @@ const validateFullName = (raw) => {
   if (value.length < 2 || value.length > 100) {
     return { error: 'Nama lengkap harus terdiri dari 2 sampai 100 karakter.', value };
   }
-  if (hasControlChars(value) || /\d/.test(value) || countLetters(value) < 2 || !FULL_NAME_REGEX.test(value)) {
+  if (
+    hasControlChars(value) ||
+    /\d/.test(value) ||
+    value.includes('--') ||
+    value.includes("''") ||
+    value.includes('..') ||
+    countLetters(value) < 2 ||
+    !FULL_NAME_REGEX.test(value)
+  ) {
     return {
       error: "Nama lengkap hanya boleh berisi huruf, spasi, apostrof ('), tanda hubung (-), atau titik gelar (.), tanpa angka.",
       value
@@ -77,7 +86,9 @@ const validatePassword = (raw, { required = true, isNew = false } = {}) => {
   if (raw.length < 8) {
     return { error: isNew ? 'Kata sandi baru minimal 8 karakter.' : 'Kata sandi minimal 8 karakter.', value: '' };
   }
-  if (raw.length > 72) return { error: 'Kata sandi maksimal 72 karakter.', value: '' };
+  if (Buffer.byteLength(raw, 'utf8') > 72) {
+    return { error: 'Kata sandi maksimal 72 byte (72 karakter standar).', value: '' };
+  }
   return { error: null, value: raw };
 };
 
@@ -94,6 +105,7 @@ const getMyProfile = async (req, res) => {
 
 // PUT /api/users/me (REQ-12, REQ-15)
 const updateMyProfile = async (req, res) => {
+  let conn = null;
   try {
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     if (body.role !== undefined && String(body.role).trim().toUpperCase() !== req.user.role) {
@@ -118,30 +130,34 @@ const updateMyProfile = async (req, res) => {
       return sendError(res, 409, 'Username sudah digunakan oleh pengguna lain.');
     }
 
-    let passwordChanged = false;
+    const passwordChanged = passwordCheck.value.length >= 8;
+    const passwordHash = passwordChanged ? await bcrypt.hash(passwordCheck.value, 10) : null;
 
-    if (passwordCheck.value.length >= 8) {
-      const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
-      await pool.query(
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
+
+    if (passwordChanged) {
+      await conn.query(
         'UPDATE users SET full_name = ?, username = ?, password_hash = ? WHERE id = ?',
         [fullNameCheck.value, usernameCheck.value, passwordHash, req.user.id]
       );
-      await pool.query(
+      await conn.query(
         'UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
         [req.user.id]
       );
-      passwordChanged = true;
     } else {
-      await pool.query(
+      await conn.query(
         'UPDATE users SET full_name = ?, username = ? WHERE id = ?',
         [fullNameCheck.value, usernameCheck.value, req.user.id]
       );
     }
 
-    const [updatedRows] = await pool.query(
+    const [updatedRows] = await conn.query(
       'SELECT id, full_name, username, email, role FROM users WHERE id = ? LIMIT 1',
       [req.user.id]
     );
+
+    await conn.commit();
 
     const message = passwordChanged
       ? 'Profil dan kata sandi diperbarui. Silakan login kembali.'
@@ -152,14 +168,27 @@ const updateMyProfile = async (req, res) => {
       relogin: passwordChanged
     });
   } catch (error) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {}
+    }
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return sendError(res, 409, 'Username sudah digunakan oleh pengguna lain.');
+    }
     console.error('Error updateMyProfile:', error.message);
     return sendError(res, 500, 'Terjadi kesalahan pada server saat memperbarui profil.');
+  } finally {
+    if (conn) conn.release();
   }
 };
 
 // GET /api/users?search= (Admin — REQ-14, REQ-17)
 const getAllUsers = async (req, res) => {
   try {
+    if (req.query.search !== undefined && typeof req.query.search !== 'string') {
+      return sendError(res, 400, 'Parameter pencarian tidak valid.');
+    }
     const search = asString(req.query.search).trim();
     if (search.length > 100 || hasControlChars(search)) {
       return sendError(res, 400, 'Kata kunci pencarian maksimal 100 karakter.');
@@ -170,8 +199,8 @@ const getAllUsers = async (req, res) => {
     const params = [];
 
     if (search) {
-      sql += ' WHERE full_name LIKE ? OR username LIKE ? OR email LIKE ?';
-      const keyword = `%${search}%`;
+      sql += " WHERE full_name LIKE ? ESCAPE '\\\\' OR username LIKE ? ESCAPE '\\\\' OR email LIKE ? ESCAPE '\\\\'";
+      const keyword = `%${escapeLike(search)}%`;
       params.push(keyword, keyword, keyword);
     }
 
@@ -261,6 +290,9 @@ const createUser = async (req, res) => {
 
     return sendSuccess(res, 201, 'Pengguna baru berhasil ditambahkan.', createdRows[0]);
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return sendError(res, 409, 'Username atau alamat email sudah terdaftar.');
+    }
     console.error('Error createUser:', error.message);
     return sendError(res, 500, 'Terjadi kesalahan pada server saat menambahkan pengguna.');
   }
@@ -268,6 +300,7 @@ const createUser = async (req, res) => {
 
 // PUT /api/users/:id (Admin — REQ-12, REQ-15, REQ-17)
 const updateUser = async (req, res) => {
+  let conn = null;
   try {
     const targetId = parsePositiveInt(req.params.id);
     if (!targetId) {
@@ -322,36 +355,51 @@ const updateUser = async (req, res) => {
 
     const roleChanged = targetUser.role !== role;
     const passwordChanged = passwordCheck.value.length >= 8;
+    const passwordHash = passwordChanged ? await bcrypt.hash(passwordCheck.value, 10) : null;
+
+    conn = await pool.getConnection();
+    await conn.beginTransaction();
 
     if (passwordChanged) {
-      const passwordHash = await bcrypt.hash(passwordCheck.value, 10);
-      await pool.query(
+      await conn.query(
         'UPDATE users SET full_name = ?, username = ?, email = ?, role = ?, password_hash = ? WHERE id = ?',
         [fullNameCheck.value, usernameCheck.value, emailCheck.value, role, passwordHash, targetId]
       );
     } else {
-      await pool.query(
+      await conn.query(
         'UPDATE users SET full_name = ?, username = ?, email = ?, role = ? WHERE id = ?',
         [fullNameCheck.value, usernameCheck.value, emailCheck.value, role, targetId]
       );
     }
 
     if (passwordChanged || roleChanged) {
-      await pool.query(
+      await conn.query(
         'UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL',
         [targetId]
       );
     }
 
-    const [updatedRows] = await pool.query(
+    const [updatedRows] = await conn.query(
       'SELECT id, full_name, username, email, role, created_at, updated_at FROM users WHERE id = ? LIMIT 1',
       [targetId]
     );
 
+    await conn.commit();
+
     return sendSuccess(res, 200, 'Data pengguna berhasil diperbarui.', updatedRows[0]);
   } catch (error) {
+    if (conn) {
+      try {
+        await conn.rollback();
+      } catch (_) {}
+    }
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return sendError(res, 409, 'Username atau alamat email sudah digunakan pengguna lain.');
+    }
     console.error('Error updateUser:', error.message);
     return sendError(res, 500, 'Terjadi kesalahan pada server saat memperbarui pengguna.');
+  } finally {
+    if (conn) conn.release();
   }
 };
 
